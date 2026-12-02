@@ -1,5 +1,5 @@
 // IMPALA - DENGE | p5.js 2.0
-// Aşama 1: Gerçek Rastgele Denge Noktasını Slider ile Bulma (Adaptive Tam Ekran Çerçeve)
+// Aşama 1: Gerçek Rastgele Denge Noktasını Slider ile Bulma (Adaptive Çerçeve)
 // Aşama 2: Dengeye Ulaşan Caltrop İçinde ŞARKI 1 & ŞARKI 2 Keşfi + Web Audio Tepkisi
 
 let caltropModel = null;
@@ -330,8 +330,8 @@ function updateAudioEnergy() {
 }
 
 function calculateAdaptiveStage() {
-  // Köşelere çok yakın ince çerçeve (pencere boyutuna göre 6px ile 12px arası)
-  let margin = constrain(min(width, height) * 0.01, 6, 12);
+  // Pencere boyutuna uyumlu, yaklaşık 4 kat artırılmış kenar boşluğu
+  let margin = constrain(min(width, height) * 0.04, 24, 48);
   stageX = margin;
   stageY = margin;
   stageW = max(200, width - margin * 2);

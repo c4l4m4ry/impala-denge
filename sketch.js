@@ -1,5 +1,5 @@
 // IMPALA - DENGE | p5.js 2.0
-// Aşama 1: Rastgele Denge Noktasını Slider ile Bulma (16:9 Frame Clipping İçinde)
+// Aşama 1: Gerçek Rastgele Denge Noktasını Slider ile Bulma (Adaptive Tam Ekran Çerçeve)
 // Aşama 2: Dengeye Ulaşan Caltrop İçinde ŞARKI 1 & ŞARKI 2 Keşfi + Web Audio Tepkisi
 
 let caltropModel = null;
@@ -24,6 +24,7 @@ let targetZoom = 0.85;
 
 // Denge bulmaca slider değişkenleri
 let targetBalancePos = 50;
+let initialSliderPos = 0;
 let balanceTolerance = 6;
 let balanceValue = 0;
 let equilibriumHold = 0;
@@ -67,13 +68,30 @@ const TRACK_CONFIGS = [
   }
 ];
 
+function generateTrueRandomInt(minVal, maxVal) {
+  const span = maxVal - minVal + 1;
+  if (window.crypto && window.crypto.getRandomValues) {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return minVal + (arr[0] % span);
+  }
+  return floor(random(minVal, maxVal + 1));
+}
+
 async function setup() {
   createCanvas(windowWidth, windowHeight);
   pixelDensity(min(displayDensity(), 2));
 
-  targetBalancePos = floor(random(18, 83));
+  // Her sayfa yenilemesinde donanımsal rastgele tohum ve hedef denge konumu
+  randomSeed(generateTrueRandomInt(1, 2147483646));
+  targetBalancePos = generateTrueRandomInt(12, 88);
 
-  calculate16x9Stage();
+  // Slider başlangıç pozisyonunu da hedeften en az 25 birim uzakta rastgele seç
+  do {
+    initialSliderPos = generateTrueRandomInt(0, 100);
+  } while (abs(initialSliderPos - targetBalancePos) < 25);
+
+  calculateAdaptiveStage();
   createIntroUI();
   createBalanceSliderUI();
   createSpotifyPlayerUI();
@@ -311,18 +329,14 @@ function updateAudioEnergy() {
   audioEnergy = lerp(audioEnergy, constrain(targetEnergy, 0, 1), 0.16);
 }
 
-function calculate16x9Stage() {
-  let targetRatio = 16 / 9;
-  let winRatio = width / height;
-  if (winRatio > targetRatio) {
-    stageH = height * 0.92;
-    stageW = stageH * targetRatio;
-  } else {
-    stageW = width * 0.94;
-    stageH = stageW / targetRatio;
-  }
-  stageX = (width - stageW) / 2;
-  stageY = (height - stageH) / 2;
+function calculateAdaptiveStage() {
+  // Ekran boyutuna orantılı, köşelere yakın ince kenar boşluğu
+  let margin = constrain(min(width, height) * 0.024, 12, 26);
+  stageX = margin;
+  stageY = margin;
+  stageW = max(240, width - margin * 2);
+  stageH = max(240, height - margin * 2);
+
   positionBalanceSlider();
   positionSpotifyPlayer();
 }
@@ -384,7 +398,6 @@ function createIntroUI() {
 function createBalanceSliderUI() {
   balanceWrap = createDiv('');
   balanceWrap.style('position', 'fixed');
-  balanceWrap.style('width', '340px');
   balanceWrap.style('display', 'none');
   balanceWrap.style('opacity', '0');
   balanceWrap.style('flex-direction', 'column');
@@ -405,7 +418,7 @@ function createBalanceSliderUI() {
   balanceHintEl.style('letter-spacing', '0.18em');
   balanceHintEl.style('color', 'rgba(235, 237, 240, 0.78)');
 
-  balanceSlider = createSlider(0, 100, 0, 1);
+  balanceSlider = createSlider(0, 100, initialSliderPos, 1);
   balanceSlider.parent(balanceWrap);
   balanceSlider.style('width', '100%');
   balanceSlider.style('accent-color', '#1ED760');
@@ -448,14 +461,15 @@ function updateBalancePuzzle() {
 
 function positionBalanceSlider() {
   if (!balanceWrap) return;
-  balanceWrap.style('left', `${stageX + stageW / 2 - 170}px`);
-  balanceWrap.style('top', `${stageY + stageH - 86}px`);
+  let sliderW = min(340, stageW - 36);
+  balanceWrap.style('width', `${sliderW}px`);
+  balanceWrap.style('left', `${stageX + (stageW - sliderW) / 2}px`);
+  balanceWrap.style('top', `${stageY + stageH - 84}px`);
 }
 
 function createSpotifyPlayerUI() {
   playerBox = createDiv('');
   playerBox.style('position', 'fixed');
-  playerBox.style('width', '310px');
   playerBox.style('background', 'rgba(22, 24, 28, 0.94)');
   playerBox.style('border', '1px solid rgba(255, 255, 255, 0.16)');
   playerBox.style('border-radius', '10px');
@@ -573,8 +587,13 @@ function createSpotifyPlayerUI() {
 
 function positionSpotifyPlayer() {
   if (!playerBox) return;
-  playerBox.style('left', `${stageX + stageW - 330}px`);
-  playerBox.style('top', `${stageY + stageH - 104}px`);
+  let boxW = min(310, stageW - 36);
+  playerBox.style('width', `${boxW}px`);
+  let leftPos = stageW < 520
+    ? stageX + (stageW - boxW) / 2
+    : stageX + stageW - boxW - 20;
+  playerBox.style('left', `${leftPos}px`);
+  playerBox.style('top', `${stageY + stageH - 102}px`);
 }
 
 function updateSpotifyPlayer() {
@@ -667,8 +686,10 @@ function draw() {
   cosRotY = cos(rotY);
   sinRotY = sin(rotY);
 
-  let modelRadius = stageH * 0.34 * currentZoom * (1 + audioEnergy * 0.045);
-  let yCenterShift = lerp(0, height * 0.055, smoothBalance);
+  // Hem geniş hem dar ekranlara uyumlu dinamik model yarıçapı
+  let baseDim = min(stageH, stageW * 0.72);
+  let modelRadius = baseDim * 0.36 * currentZoom * (1 + audioEnergy * 0.045);
+  let yCenterShift = lerp(0, stageH * 0.055, smoothBalance);
   let t = frameCount * 0.025;
   let lensRadiusSq = lensRadius * lensRadius;
   let invDepthRange = 1 / (modelRadius * 2.8);
@@ -799,10 +820,10 @@ function drawStudioBackground() {
   let grad = ctx.createRadialGradient(
     width * 0.5,
     height * 0.5,
-    stageH * 0.05,
+    min(stageW, stageH) * 0.05,
     width * 0.5,
     height * 0.5,
-    stageW * 0.72
+    max(stageW, stageH) * 0.72
   );
   grad.addColorStop(0, `rgb(${50 + bgBoost}, ${53 + bgBoost}, ${59 + bgBoost})`);
   grad.addColorStop(0.55, '#1d1f23');
@@ -820,22 +841,24 @@ function drawMagnifierAndHUD(displayTrack) {
   fill(230, 232, 236, 175);
   noStroke();
   textFont('monospace');
-  textSize(11);
+  textSize(stageW < 560 ? 10 : 11);
   textAlign(LEFT, TOP);
-  text('IMPALA // ALBÜM: DENGE', stageX + 18, stageY + 14);
+  text('IMPALA // ALBÜM: DENGE', stageX + 16, stageY + 14);
 
-  textAlign(RIGHT, TOP);
-  let rightInfo = '';
-  if (!started) {
-    rightInfo = 'BEKLEMEDE';
-  } else if (!isEquilibrium) {
-    rightInfo = 'SÜRGÜYLE DENGE NOKTASINI BUL  |  SÜRÜKLE: DÖNDÜR';
-  } else if (displayTrack && discoverProgress >= 1) {
-    rightInfo = `KEŞFEDİLDİ: ${displayTrack.title} (ALTTAN PLAY'E BAS)`;
-  } else {
-    rightInfo = 'CALTROP PARÇACIKLARINDAKİ RENKLİ İZLERİ TARA  |  SÜRÜKLE: DÖNDÜR';
+  if (stageW >= 540) {
+    textAlign(RIGHT, TOP);
+    let rightInfo = '';
+    if (!started) {
+      rightInfo = 'BEKLEMEDE';
+    } else if (!isEquilibrium) {
+      rightInfo = 'SÜRGÜYLE DENGE NOKTASINI BUL  |  SÜRÜKLE: DÖNDÜR';
+    } else if (displayTrack && discoverProgress >= 1) {
+      rightInfo = `KEŞFEDİLDİ: ${displayTrack.title} (ALTTAN PLAY'E BAS)`;
+    } else {
+      rightInfo = 'CALTROP PARÇACIKLARINDAKİ RENKLİ İZLERİ TARA  |  SÜRÜKLE: DÖNDÜR';
+    }
+    text(rightInfo, stageX + stageW - 16, stageY + 14);
   }
-  text(rightInfo, stageX + stageW - 18, stageY + 14);
 
   if (!started || !isEquilibrium) {
     cursor(ARROW);
@@ -939,5 +962,5 @@ function prepareTrackInPlayer(track) {
 
 function windowResized() {
   resizeCanvas(windowWidth, windowHeight);
-  calculate16x9Stage();
+  calculateAdaptiveStage();
 }

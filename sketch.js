@@ -1,6 +1,6 @@
 // IMPALA - DENGE | p5.js 2.0
 // Aşama 1: Gerçek Rastgele Denge Noktasını Slider ile Bulma (Adaptive Çerçeve)
-// Aşama 2: Dengeye Ulaşan Caltrop İçinde ŞARKI 1 & ŞARKI 2 Keşfi + Web Audio Tepkisi
+// Aşama 2: Dengeye Ulaşan Caltrop İçinde ŞARKI 1 & ŞARKI 2 Keşfi + Web Audio Tepkisi & Dönüşe Duyarlı Atmosferik Ambiyans
 
 let caltropModel = null;
 let started = false;
@@ -37,12 +37,19 @@ let lastFocusedTrack = null;
 let discoverProgress = 0;
 let activeTrack = null;
 
-// Web Audio API (ses tepkisi için)
+// Web Audio API (şarkı analizi + dönüşe duyarlı atmosferik ambiyans)
 let audioElements = [];
 let audioCtx = null;
 let analyser = null;
 let freqData = null;
 let audioEnergy = 0;
+let ambienceCtx = null;
+let ambienceMaster = null;
+let padOscA = null;
+let padOscB = null;
+let padFilter = null;
+let padGain = null;
+let isSongPlaying = false;
 
 let stageW, stageH, stageX, stageY;
 let introOverlay, startBtn;
@@ -78,15 +85,113 @@ function generateTrueRandomInt(minVal, maxVal) {
   return floor(random(minVal, maxVal + 1));
 }
 
+function initAtmosphericAmbience() {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!ambienceCtx) {
+      ambienceCtx = new AudioContextClass();
+
+      ambienceMaster = ambienceCtx.createGain();
+      ambienceMaster.gain.value = 0.455; // %30 kısıldı (0.65 -> 0.455)
+      ambienceMaster.connect(ambienceCtx.destination);
+
+      padFilter = ambienceCtx.createBiquadFilter();
+      padFilter.type = 'lowpass';
+      padFilter.frequency.value = 190;
+      padFilter.Q.value = 1.1;
+
+      padGain = ambienceCtx.createGain();
+      padGain.gain.value = 0.0001;
+
+      padOscA = ambienceCtx.createOscillator();
+      padOscA.type = 'sine';
+      padOscA.frequency.value = 98; // G2
+
+      padOscB = ambienceCtx.createOscillator();
+      padOscB.type = 'sine';
+      padOscB.frequency.value = 146.83; // D3
+
+      let subMix = ambienceCtx.createGain();
+      subMix.gain.value = 0.45;
+
+      padOscA.connect(padFilter);
+      padOscB.connect(subMix);
+      subMix.connect(padFilter);
+
+      padFilter.connect(padGain);
+      padGain.connect(ambienceMaster);
+
+      padOscA.start();
+      padOscB.start();
+    }
+    if (ambienceCtx.state === 'suspended') {
+      ambienceCtx.resume();
+    }
+  } catch (err) {
+    // Tarayıcı ses kısıtı durumunda sessiz geç
+  }
+}
+
+function fadeAmbienceForSong(playing) {
+  isSongPlaying = playing;
+  if (!ambienceCtx || !padGain) return;
+  if (ambienceCtx.state === 'suspended') {
+    ambienceCtx.resume();
+  }
+  const now = ambienceCtx.currentTime;
+  padGain.gain.cancelScheduledValues(now);
+  padGain.gain.setValueAtTime(Math.max(0.0001, padGain.gain.value), now);
+
+  if (playing) {
+    padGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
+  } else if (started) {
+    let smoothBalance = balanceValue * balanceValue * (3 - 2 * balanceValue);
+    let targetLevel = isEquilibrium
+      ? 0.14
+      : (0.045 + smoothBalance * 0.16);
+    padGain.gain.linearRampToValueAtTime(targetLevel, now + 0.75);
+  }
+}
+
+function updateAtmosphericAmbience(smoothBalance, spinSpeed) {
+  if (!ambienceCtx || !padGain || !padFilter || !padOscA || !padOscB) return;
+  const now = ambienceCtx.currentTime;
+
+  if (!started || isSongPlaying) {
+    return;
+  }
+
+  // Caltrop dönüşünden gelen ritmik "git-gel" salınımı
+  let spinWave = 0.5 + 0.5 * sin(rotY * 2.0 + sin(rotX * 1.5) * 1.4);
+  let motionBoost = constrain(spinSpeed * 95, 0, 1);
+
+  // Dengeye yaklaşırken git-gel belirginleşir, denge sağlandığında dönüşe bağlı yumuşak bir nefes alır
+  let swayDepth = isEquilibrium ? (0.35 + motionBoost * 0.35) : (0.15 + smoothBalance * 0.65);
+  let swayFactor = lerp(0.5, spinWave, swayDepth);
+
+  let baseLevel = isEquilibrium
+    ? (0.115 + swayFactor * 0.055)
+    : (0.04 + smoothBalance * (0.09 + swayFactor * 0.11));
+
+  let cutoffFreq = isEquilibrium
+    ? (195 + swayFactor * 165 + motionBoost * 55)
+    : (155 + smoothBalance * (80 + swayFactor * 220));
+
+  let pitchGlide = (swayFactor - 0.5) * (isEquilibrium ? 4.5 : 8.5) + smoothBalance * 4;
+
+  padOscA.frequency.setTargetAtTime(98 + pitchGlide, now, 0.12);
+  padOscB.frequency.setTargetAtTime(146.83 + pitchGlide * 1.45, now, 0.12);
+  padFilter.frequency.setTargetAtTime(cutoffFreq, now, 0.11);
+  padGain.gain.setTargetAtTime(baseLevel, now, 0.12);
+}
+
 async function setup() {
   createCanvas(windowWidth, windowHeight);
   pixelDensity(min(displayDensity(), 2));
 
-  // Her sayfa yenilemesinde donanımsal rastgele tohum ve hedef denge konumu
   randomSeed(generateTrueRandomInt(1, 2147483646));
   targetBalancePos = generateTrueRandomInt(12, 88);
 
-  // Slider başlangıç pozisyonunu da hedeften en az 25 birim uzakta rastgele seç
   do {
     initialSliderPos = generateTrueRandomInt(0, 100);
   } while (abs(initialSliderPos - targetBalancePos) < 25);
@@ -284,6 +389,9 @@ function initAudioElements() {
     let aud = new Audio();
     aud.src = TRACK_CONFIGS[i].file;
     aud.preload = 'metadata';
+    aud.addEventListener('ended', () => {
+      fadeAmbienceForSong(false);
+    });
     audioElements.push(aud);
   }
 }
@@ -330,7 +438,6 @@ function updateAudioEnergy() {
 }
 
 function calculateAdaptiveStage() {
-  // Pencere boyutuna uyumlu, yaklaşık 4 kat artırılmış kenar boşluğu
   let margin = constrain(min(width, height) * 0.04, 24, 48);
   stageX = margin;
   stageY = margin;
@@ -386,6 +493,7 @@ function createIntroUI() {
   startBtn.mousePressed(() => {
     started = true;
     targetZoom = 1.15;
+    initAtmosphericAmbience();
     introOverlay.style('opacity', '0');
     setTimeout(() => {
       introOverlay.hide();
@@ -629,9 +737,14 @@ function togglePlayPause() {
 
   if (!aud.paused) {
     aud.pause();
+    fadeAmbienceForSong(false);
   } else {
     setupAudioAnalyser(aud);
-    aud.play().catch(err => console.error('Oynatma hatası:', err));
+    fadeAmbienceForSong(true);
+    aud.play().catch(err => {
+      console.error('Oynatma hatası:', err);
+      fadeAmbienceForSong(false);
+    });
   }
 }
 
@@ -664,8 +777,10 @@ function draw() {
   currentZoom = lerp(currentZoom, targetZoom, 0.08);
   let smoothBalance = balanceValue * balanceValue * (3 - 2 * balanceValue);
   let chaosFactor = 1 - smoothBalance;
+  let flatnessFactor = constrain((smoothBalance - 0.35) / 0.65, 0, 1);
 
-  updateSpotifyPlayer();
+  let prevRotX = rotX;
+  let prevRotY = rotY;
 
   if (!isDragging) {
     rotX += velX;
@@ -676,17 +791,25 @@ function draw() {
       let baseSpin = started ? (0.0025 + chaosFactor * 0.0045 + audioEnergy * 0.004) : 0.0055;
       rotY += baseSpin;
       if (chaosFactor > 0.05) {
-        rotX += sin(frameCount * 0.012) * 0.0018 * chaosFactor;
+        rotX += sin(frameCount * 0.012) * 0.0018 * chaosFactor * (1 - flatnessFactor * 0.65);
+      }
+      if (isEquilibrium) {
+        rotX = lerp(rotX, 0.14, 0.02);
       }
     }
   }
+
+  let dRotY = rotY - prevRotY;
+  let dRotX = rotX - prevRotX;
+  let spinSpeed = sqrt(dRotY * dRotY + dRotX * dRotX);
+  updateAtmosphericAmbience(smoothBalance, spinSpeed);
+  updateSpotifyPlayer();
 
   cosRotX = cos(rotX);
   sinRotX = sin(rotX);
   cosRotY = cos(rotY);
   sinRotY = sin(rotY);
 
-  // Hem geniş hem dar ekranlara uyumlu dinamik model yarıçapı
   let baseDim = min(stageH, stageW * 0.72);
   let modelRadius = baseDim * 0.36 * currentZoom * (1 + audioEnergy * 0.045);
   let yCenterShift = lerp(0, stageH * 0.055, smoothBalance);
@@ -700,7 +823,7 @@ function draw() {
   ctx.rect(stageX, stageY, stageW, stageH);
   ctx.clip();
 
-  // 1. KAOTİK KÜRE BULUTUNDAN CALTROP FORMUNA GEÇİŞ + BÜYÜTEÇ ZOOM + SES TEPKİSİ
+  // 1. KAOTİK KÜRE BULUTUNDAN CALTROP FORMUNA GEÇİŞ + DÜZLEŞME + BÜYÜTEÇ + SES TEPKİSİ
   noStroke();
   for (let i = 0; i < particles.length; i++) {
     let p = particles[i];
@@ -709,12 +832,13 @@ function draw() {
     let sSw = sin(swirlAngle);
     let swX = p.cx * cSw - p.cz * sSw;
     let swZ = p.cx * sSw + p.cz * cSw;
-    let swY = p.cy + sin(t * 1.4 + p.phase) * 0.14 * chaosFactor;
+    let swY = p.cy * (1 - flatnessFactor * 0.72) + sin(t * 1.4 + p.phase) * 0.14 * chaosFactor * (1 - flatnessFactor * 0.8);
 
     let drift = sin(t + p.phase) * (0.007 + chaosFactor * 0.022 + audioEnergy * 0.016);
+    let yFlattenScale = 1 - flatnessFactor * 0.22;
 
     let px = swX + (p.bx - swX) * smoothBalance + drift;
-    let py = swY + (p.by - swY) * smoothBalance - drift;
+    let py = (swY + (p.by - swY) * smoothBalance - drift) * yFlattenScale;
     let pz = swZ + (p.bz - swZ) * smoothBalance + drift;
 
     let proj = project3D(px, py, pz, modelRadius, yCenterShift);
@@ -777,6 +901,7 @@ function draw() {
 
   if (smoothBalance > 0.65) {
     let equilibriumFade = map(smoothBalance, 0.65, 1.0, 0, 1);
+
     for (let i = 0; i < wordParticles.length; i++) {
       let wp = wordParticles[i];
       let info = trackAnchors.find(a => a.track.id === wp.track.id);

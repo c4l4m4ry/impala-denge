@@ -330,12 +330,12 @@ function updateAudioEnergy() {
 }
 
 function calculateAdaptiveStage() {
-  // Ekran boyutuna orantılı, köşelere yakın ince kenar boşluğu
-  let margin = constrain(min(width, height) * 0.024, 12, 26);
+  // Köşelere çok yakın ince çerçeve (pencere boyutuna göre 6px ile 12px arası)
+  let margin = constrain(min(width, height) * 0.01, 6, 12);
   stageX = margin;
   stageY = margin;
-  stageW = max(240, width - margin * 2);
-  stageH = max(240, height - margin * 2);
+  stageW = max(200, width - margin * 2);
+  stageH = max(200, height - margin * 2);
 
   positionBalanceSlider();
   positionSpotifyPlayer();
